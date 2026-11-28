@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import io.github.ccch1mneyyy.dsh_app.speech.CallCapture
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -29,6 +31,9 @@ class WavRecorder(
 ) {
     private var record: AudioRecord? = null
     private var thread: Thread? = null
+    // 回话时扬声器的声音会被麦克风收回来：能开回声消除就开，减掉她自己的声音。
+    private var aec: AcousticEchoCanceler? = null
+    private var noise: NoiseSuppressor? = null
     private var rate = TARGET_RATE
     private val pcm = ByteArrayOutputStream()
     private val captureState = Any()
@@ -69,6 +74,14 @@ class WavRecorder(
             }
             record = r
             rate = candidate
+            if (runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)) {
+                aec = runCatching { AcousticEchoCanceler.create(r.audioSessionId) }
+                    .getOrNull()?.also { effect -> runCatching { effect.enabled = true } }
+            }
+            if (runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)) {
+                noise = runCatching { NoiseSuppressor.create(r.audioSessionId) }
+                    .getOrNull()?.also { effect -> runCatching { effect.enabled = true } }
+            }
             synchronized(captureState) { running = true }
             thread = Thread({ capture() }, "dsh-voice-recorder").also { it.start() }
             return true
@@ -174,6 +187,10 @@ class WavRecorder(
         val t = thread
         runCatching { t?.join(1000) }
         thread = null
+        runCatching { aec?.release() }
+        aec = null
+        runCatching { noise?.release() }
+        noise = null
         runCatching { r?.release() }
         return t?.isAlive != true
     }
