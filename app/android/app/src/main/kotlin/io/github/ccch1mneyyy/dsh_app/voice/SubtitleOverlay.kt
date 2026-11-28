@@ -76,8 +76,8 @@ object SubtitleOverlay {
             }
             val col = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(herRow)
-                addView(userRow)
+                addView(userRow)   // 先你说的
+                addView(herRow)    // 再她回的
             }
             val frame = FrameLayout(ctx).apply {
                 setPadding(dp(ctx, 14), 0, dp(ctx, 14), 0)

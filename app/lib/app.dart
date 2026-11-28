@@ -347,8 +347,13 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
         return;
       }
     }
+    // 她的声音被麦克风收进去（回声）：正在念、或刚念完的尾音，都不是你说的话。
+    if (_bgSpeaking || DateTime.now().isBefore(_bgMuteUntil)) return;
+    if (_echoOf(words, _bgLastReply)) {
+      debugPrint('bg talk: echo dropped "$words"');
+      return;
+    }
     if (subs) unawaited(WakeSubtitles.user(words));
-    if (_bgSpeaking) return; // 正在念回复：不把她的声音当成你的话
     _bgUtterance = words;
     _bgUtteranceEnd?.cancel();
     _bgUtteranceEnd = Timer(const Duration(milliseconds: 900), _sendBackgroundUtterance);
@@ -364,6 +369,9 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   Timer? _bgUtteranceEnd;
   bool _bgSpeaking = false;
   String _bgSpoken = '';
+  // 回话结束后留一小段静默窗：麦克风里最后那点尾音别再被当成你说的话。
+  DateTime _bgMuteUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  String _bgLastReply = '';
 
   void _openBackgroundConversation() {
     unawaited(_closeBackgroundConversation());
@@ -418,6 +426,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   void _onBackgroundReply(CallReply reply) {
     final text = reply.text.trim();
     if (text.isEmpty) return;
+    _bgLastReply = text;
     if (ref.read(xiaohuangyuProvider).subtitles) unawaited(WakeSubtitles.assistant(text));
     unawaited(_speakBackgroundReply(text, done: reply.done));
   }
@@ -433,7 +442,8 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
           deepseek: container.read(deepSeekSpeechProvider),
           audio: container.read(speechAudioProvider),
           speaker: container.read(speechSpeakerProvider),
-          call: false,
+          // 用通话音频通路：回声消除会把她的声音压掉，麦克风就听不见自己。
+          call: true,
         );
       } catch (error) {
         debugPrint('bg talk: voice failed $error');
@@ -446,10 +456,12 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
         if (event is SpeechOutDone) {
           _bgSpeaking = false;
           _bgSpoken = '';
+          _bgMuteUntil = DateTime.now().add(const Duration(milliseconds: 800));
         } else if (event is SpeechOutFailed) {
           debugPrint('bg talk: speech failed ${event.error}');
           _bgSpeaking = false;
           _bgSpoken = '';
+          _bgMuteUntil = DateTime.now().add(const Duration(milliseconds: 800));
         }
       });
     }
@@ -462,6 +474,19 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
       _bgSpoken = text;
     }
     if (done) voice.finish();
+  }
+
+  /// 几句里有一半以上的两字片段重合，就当是她的回声。
+  bool _echoOf(String heard, String spoken) {
+    if (spoken.isEmpty) return false;
+    String flat(String s) => s.replaceAll(RegExp(r'[\s，。！？、,.!?：:；;“”\"\'…—…·]'), '');
+    final a = flat(heard), b = flat(spoken);
+    if (a.length < 4 || b.length < 4) return false;
+    final sa = <String>{for (var i = 0; i + 2 <= a.length; i++) a.substring(i, i + 2)};
+    final sb = <String>{for (var i = 0; i + 2 <= b.length; i++) b.substring(i, i + 2)};
+    if (sa.isEmpty || sb.isEmpty) return false;
+    final hit = sa.intersection(sb).length;
+    return hit / sa.length >= 0.5;
   }
 
   /// 免提中途哑掉：收掉旧的，再开一轮。
