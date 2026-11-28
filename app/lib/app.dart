@@ -444,8 +444,9 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
         deepseek: container.read(deepSeekSpeechProvider),
         audio: container.read(speechAudioProvider),
         speaker: container.read(speechSpeakerProvider),
-        // 用通话音频通路：回声消除会把她的声音压掉，麦克风就听不见自己。
-        call: true,
+        // 后台没有通话音频模式：走通话通路会被系统当成语音通话、声音出不来。
+        // 回声改用「念的时候不采、念完静音一秒多 + 相似度丢掉」来挡。
+        call: false,
       );
       final again = _bgVoice;
       if (again != null) {
@@ -459,7 +460,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
           if (event is SpeechOutFailed) debugPrint('bg talk: speech failed ${event.error}');
           _bgSpeaking = false;
           _bgSpoken = '';
-          _bgMuteUntil = DateTime.now().add(const Duration(milliseconds: 800));
+          _bgMuteUntil = DateTime.now().add(const Duration(milliseconds: 1200));
         }
       });
       return voice;
@@ -474,6 +475,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
     if (voice == null) return;
     // 每回一句都先把她标成「正在说」，否则第二句起麦克风会把她自己的声音吃进去。
     _bgSpeaking = true;
+    debugPrint('bg talk: speaking');
     if (text.length > _bgSpoken.length && text.startsWith(_bgSpoken)) {
       voice.add(text.substring(_bgSpoken.length));
       _bgSpoken = text;
