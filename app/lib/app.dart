@@ -21,7 +21,7 @@ import 'speech/call/chat_call.dart';
 import 'speech/call/voice_call.dart' show CallReply;
 import 'speech/deepseek_speech.dart' show deepSeekSpeechGapProvider, deepSeekSpeechProvider;
 import 'speech/speech_audio.dart' show speechAudioProvider;
-import 'speech/speech_out.dart' show SpeechOut, SpeechOutDone, SpeechOutFailed, speechOutFor;
+import 'speech/speech_out.dart' show SpeechOut, SpeechOutDone, SpeechOutEvent, SpeechOutFailed, speechOutFor;
 import 'speech/speech_settings.dart' show speechVoiceSettingsProvider;
 import 'speech/wake/subtitle_overlay.dart';
 import 'state/sessions_state.dart' show currentSessionProvider, sessionsProvider;
