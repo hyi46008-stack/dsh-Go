@@ -15,7 +15,9 @@ class DebugSubtitleReceiver : BroadcastReceiver() {
             ACTION_SHOW -> {
                 val text = intent.getStringExtra("text") ?: "小黄鱼字幕测试"
                 Log.i("DshSubtitle", "broadcast show: $text")
-                SubtitleOverlay.show(context, text)
+                SubtitleOverlay.show(context)
+                SubtitleOverlay.user("我说：现在几点了")
+                SubtitleOverlay.assistant(text)
             }
             ACTION_HIDE -> SubtitleOverlay.hide()
         }

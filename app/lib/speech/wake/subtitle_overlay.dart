@@ -18,20 +18,40 @@ class WakeSubtitles {
     }
   }
 
-  static Future<void> show(String text) async {
-    _last = text;
+  /// 开一条新的字幕（两条气泡都清空）。
+  static Future<void> show() async {
+    _last = '';
     try {
-      await _channel.invokeMethod<void>('show', {'text': text});
+      await _channel.invokeMethod<void>('show');
     } catch (error) {
       debugPrint('subtitle: show failed $error');
     }
   }
 
-  static Future<void> update(String text) async {
-    if (text == _last) return;
-    _last = text;
+  /// 右边那条：你说的话（流式）。
+  static Future<void> user(String text) async {
+    final key = 'u:$text';
+    if (key == _last) return;
+    _last = key;
     try {
-      await _channel.invokeMethod<void>('update', {'text': text});
+      await _channel.invokeMethod<void>('user', {'text': text});
+    } catch (_) {}
+  }
+
+  /// 左边那条：她的话（流式）。
+  static Future<void> assistant(String text) async {
+    final key = 'a:$text';
+    if (key == _last) return;
+    _last = key;
+    try {
+      await _channel.invokeMethod<void>('assistant', {'text': text});
+    } catch (_) {}
+  }
+
+  /// 还在想：她的气泡先打三个点。
+  static Future<void> thinking() async {
+    try {
+      await _channel.invokeMethod<void>('thinking');
     } catch (_) {}
   }
 

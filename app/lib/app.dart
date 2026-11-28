@@ -293,7 +293,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
     _bgTalkActive = true;
     final subs = ref.read(xiaohuangyuProvider).subtitles;
     debugPrint('wake: background talk start (subtitles=$subs)');
-    if (subs) unawaited(WakeSubtitles.show('小黄鱼在听…'));
+    if (subs) unawaited(WakeSubtitles.show());
     try {
       final bridge = ref.read(voiceBridgeProvider);
       await bridge.startRecorder(maxSeconds: 300);
@@ -347,11 +347,11 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
         return;
       }
     }
-    if (subs) unawaited(WakeSubtitles.update(words));
+    if (subs) unawaited(WakeSubtitles.user(words));
     if (_bgSpeaking) return; // 正在念回复：不把她的声音当成你的话
     _bgUtterance = words;
     _bgUtteranceEnd?.cancel();
-    _bgUtteranceEnd = Timer(const Duration(milliseconds: 1400), _sendBackgroundUtterance);
+    _bgUtteranceEnd = Timer(const Duration(milliseconds: 900), _sendBackgroundUtterance);
   }
 
   // ── 后台免提的「回话」：听到整句就发进当前对话，回复写到字幕上并念出来 ──
@@ -407,7 +407,10 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
     if (conversation == null) return;
     debugPrint('bg talk: send "$text"');
     final subs = ref.read(xiaohuangyuProvider).subtitles;
-    if (subs) unawaited(WakeSubtitles.update('你说：$text'));
+    if (subs) {
+      unawaited(WakeSubtitles.user(text));
+      unawaited(WakeSubtitles.thinking());
+    }
     final sent = await conversation.send(text);
     if (!sent) debugPrint('bg talk: send failed');
   }
@@ -415,7 +418,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   void _onBackgroundReply(CallReply reply) {
     final text = reply.text.trim();
     if (text.isEmpty) return;
-    if (ref.read(xiaohuangyuProvider).subtitles) unawaited(WakeSubtitles.update(text));
+    if (ref.read(xiaohuangyuProvider).subtitles) unawaited(WakeSubtitles.assistant(text));
     unawaited(_speakBackgroundReply(text, done: reply.done));
   }
 

@@ -6,7 +6,7 @@ import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
-/** 小黄鱼字幕悬浮条的 Flutter 侧接口：`dsh/subtitle`（show / update / hide / allowed）。 */
+/** 小黄鱼字幕悬浮条的 Flutter 侧接口：`dsh/subtitle`（show / user / assistant / thinking / hide / allowed）。 */
 class SubtitlePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var channel: MethodChannel? = null
     private var context: Context? = null
@@ -30,11 +30,23 @@ class SubtitlePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
         when (call.method) {
             "show" -> {
-                SubtitleOverlay.show(ctx, call.argument<String>("text").orEmpty())
+                SubtitleOverlay.show(ctx)
+                result.success(true)
+            }
+            "user" -> {
+                SubtitleOverlay.user(call.argument<String>("text").orEmpty())
+                result.success(true)
+            }
+            "assistant" -> {
+                SubtitleOverlay.assistant(call.argument<String>("text").orEmpty())
+                result.success(true)
+            }
+            "thinking" -> {
+                SubtitleOverlay.thinking()
                 result.success(true)
             }
             "update" -> {
-                SubtitleOverlay.update(ctx, call.argument<String>("text").orEmpty())
+                SubtitleOverlay.user(call.argument<String>("text").orEmpty())
                 result.success(true)
             }
             "hide" -> {
