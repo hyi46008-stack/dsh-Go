@@ -145,10 +145,15 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
         StreamingPcmSource.dictation,
         _onWakeWords,
         trial: chosen.trial,
-        onFailure: (Object _) {},
+        onFailure: (Object error) {
+          debugPrint('wake: listening failed $error, re-arm');
+          unawaited(_rearmWakeListening());
+        },
       );
       await live.start();
       _wakeWords = live;
+      _wakeAudioAt = DateTime.now();
+      _startWakeHealth();
       unawaited(WakeWordService.resume());
       debugPrint('wake: listening');
     } catch (error) {
@@ -159,6 +164,8 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   }
 
   Future<void> _stopWakeListening() async {
+    _wakeHealth?.cancel();
+    _wakeHealth = null;
     final live = _wakeWords;
     _wakeWords = null;
     unawaited(_wakeEvents?.cancel());
@@ -176,10 +183,74 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   /// 引擎的录音一轮最多 600 秒；到点后重开一轮，后台继续听。
   void _onWakeVoiceEvent(VoiceEvent event) {
     if (_wakeWords == null) return;
+    // 有电平就说明录音还活着，看门狗据此判断「是真在听还是已经哑了」。
+    if (event is VoiceLevel) _wakeAudioAt = DateTime.now();
     if (event is VoiceLimit || event is VoiceEnd) {
+      _wakeAudioAt = DateTime.now();
       final bridge = _wakeBridge;
       if (bridge == null) return;
-      unawaited(bridge.startRecorder(maxSeconds: 600).catchError((Object _) {}));
+      unawaited(_renewWakeRecorder(bridge));
+    }
+  }
+
+  /// 满 600 秒后接着录；连续失败就整轮重来，别让后台悄悄哑掉。
+  Future<void> _renewWakeRecorder(VoiceBridge bridge) async {
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await bridge.startRecorder(maxSeconds: 600);
+        _wakeAudioAt = DateTime.now();
+        return;
+      } catch (error) {
+        debugPrint('wake: renew recorder failed ($attempt) $error');
+        await Future<void>.delayed(Duration(milliseconds: 400 * attempt));
+      }
+    }
+    debugPrint('wake: renew recorder gave up, re-arm listening');
+    unawaited(_rearmWakeListening());
+  }
+
+  /// 后台听写会莫名其妙地「静默死亡」：对象还在、通知还说在听，但收不到任何声音。
+  /// 这里每 15 秒核对一次——录不到电平就先续录，续不上就整轮重建。
+  void _startWakeHealth() {
+    _wakeHealth?.cancel();
+    _wakeHealth = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_wakeRearming) return;
+      if (_bgTalkActive) {
+        final silent = DateTime.now().difference(_bgAudioAt).inSeconds;
+        if (silent > 20) {
+          debugPrint('wake: background talk silent ${silent}s, restart');
+          unawaited(_restartBackgroundTalk());
+        }
+        return;
+      }
+      final live = _wakeWords;
+      if (live == null) {
+        if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed && !_wakePending) {
+          debugPrint('wake: listener missing in background, re-arm');
+          unawaited(_rearmWakeListening());
+        }
+        return;
+      }
+      final silent = DateTime.now().difference(_wakeAudioAt).inSeconds;
+      if (silent > 25) {
+        debugPrint('wake: no audio for ${silent}s, re-arm listening');
+        unawaited(_rearmWakeListening());
+      }
+    });
+  }
+
+  /// 整轮重建监听：先彻底收掉旧的录音/识别，再从头开一轮。
+  Future<void> _rearmWakeListening() async {
+    if (_wakeRearming) return;
+    _wakeRearming = true;
+    try {
+      await _stopWakeListening();
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        await _beginWakeListening();
+      }
+    } finally {
+      _wakeRearming = false;
     }
   }
 
@@ -220,7 +291,9 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
       await bridge.startRecorder(maxSeconds: 300);
       _bgTalkBridge = bridge;
       _bgTalkEvents = bridge.events.listen((event) {
+        if (event is VoiceLevel) _bgAudioAt = DateTime.now();
         if (event is VoiceLimit || event is VoiceEnd) {
+          _bgAudioAt = DateTime.now();
           unawaited(bridge.startRecorder(maxSeconds: 300).catchError((Object _) {}));
         }
       });
@@ -244,6 +317,8 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
       );
       await live.start();
       _bgTalkLive = live;
+      _bgAudioAt = DateTime.now();
+      _startWakeHealth();
       _bgTalkTouch();
       debugPrint('wake: background talk listening');
     } catch (error) {
@@ -263,6 +338,28 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
       }
     }
     if (subs) unawaited(WakeSubtitles.update(words));
+  }
+
+  /// 免提中途哑掉：收掉旧的，再开一轮。
+  Future<void> _restartBackgroundTalk() async {
+    _bgTalkIdle?.cancel();
+    _bgTalkIdle = null;
+    unawaited(_bgTalkEvents?.cancel());
+    _bgTalkEvents = null;
+    final bridge = _bgTalkBridge;
+    _bgTalkBridge = null;
+    if (bridge != null) unawaited(bridge.cancel().catchError((Object _) {}));
+    final live = _bgTalkLive;
+    _bgTalkLive = null;
+    if (live != null) {
+      try {
+        await live.stop();
+      } catch (_) {}
+    }
+    _bgTalkActive = false;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      await _startBackgroundTalk();
+    }
   }
 
   /// 一段时间没人说话就自动收工，别一直占着麦克风。
@@ -322,6 +419,10 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
 
   /// 后台听唤醒词时那一轮本地识别；喊中或回到前台就收掉。
   LiveWords? _wakeWords;
+  DateTime _wakeAudioAt = DateTime.now();
+  DateTime _bgAudioAt = DateTime.now();
+  Timer? _wakeHealth;
+  bool _wakeRearming = false;
   bool _wakePending = false;
   Timer? _wakeWatchdog;
   VoiceBridge? _wakeBridge;
