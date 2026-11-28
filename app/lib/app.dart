@@ -16,7 +16,15 @@ import 'l10n/l10n.dart';
 import 'performance/performance_state.dart';
 import 'performance/refresh_rate.dart';
 import 'remote/remote_background.dart';
+import 'companion/companion_voice.dart' show speechSpeakerProvider;
+import 'speech/call/chat_call.dart';
+import 'speech/call/voice_call.dart' show CallReply;
+import 'speech/deepseek_speech.dart' show deepSeekSpeechGapProvider, deepSeekSpeechProvider;
+import 'speech/speech_audio.dart' show speechAudioProvider;
+import 'speech/speech_out.dart' show SpeechOut, SpeechOutDone, SpeechOutFailed, speechOutFor;
+import 'speech/speech_settings.dart' show speechVoiceSettingsProvider;
 import 'speech/wake/subtitle_overlay.dart';
+import 'state/sessions_state.dart' show currentSessionProvider, sessionsProvider;
 import 'speech/wake/wake_word.dart';
 import 'state/xiaohuangyu_state.dart' show xiaohuangyuProvider;
 import 'state/voice_state.dart' show voiceBridgeProvider;
@@ -320,6 +328,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
       _bgAudioAt = DateTime.now();
       _startWakeHealth();
       _bgTalkTouch();
+      _openBackgroundConversation();
       debugPrint('wake: background talk listening');
     } catch (error) {
       debugPrint('wake: background talk start failed $error');
@@ -333,11 +342,123 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
     debugPrint('bg talk: heard "$words"');
     for (final phrase in _bgTalkStopPhrases) {
       if (words.contains(phrase)) {
+        unawaited(_stopBackgroundVoice());
         unawaited(_stopBackgroundTalk());
         return;
       }
     }
     if (subs) unawaited(WakeSubtitles.update(words));
+    if (_bgSpeaking) return; // 正在念回复：不把她的声音当成你的话
+    _bgUtterance = words;
+    _bgUtteranceEnd?.cancel();
+    _bgUtteranceEnd = Timer(const Duration(milliseconds: 1400), _sendBackgroundUtterance);
+  }
+
+  // ── 后台免提的「回话」：听到整句就发进当前对话，回复写到字幕上并念出来 ──
+
+  ChatCallConversation? _bgConversation;
+  StreamSubscription<CallReply>? _bgReplies;
+  SpeechOut? _bgVoice;
+  StreamSubscription<SpeechOutEvent>? _bgVoiceEvents;
+  String _bgUtterance = '';
+  Timer? _bgUtteranceEnd;
+  bool _bgSpeaking = false;
+  String _bgSpoken = '';
+
+  void _openBackgroundConversation() {
+    unawaited(_closeBackgroundConversation());
+    final container = ProviderScope.containerOf(context, listen: false);
+    final conversation = ChatCallConversation(container, () async {
+      final current = container.read(currentSessionProvider);
+      if (current != null) return current;
+      return await container.read(sessionsProvider.notifier).create();
+    });
+    _bgConversation = conversation;
+    _bgReplies = conversation.replies.listen(_onBackgroundReply);
+  }
+
+  Future<void> _closeBackgroundConversation() async {
+    _bgUtteranceEnd?.cancel();
+    _bgUtteranceEnd = null;
+    _bgUtterance = '';
+    final replies = _bgReplies;
+    _bgReplies = null;
+    unawaited(replies?.cancel());
+    _bgConversation?.dispose();
+    _bgConversation = null;
+    await _stopBackgroundVoice();
+  }
+
+  Future<void> _stopBackgroundVoice() async {
+    final voice = _bgVoice;
+    _bgVoice = null;
+    _bgSpeaking = false;
+    _bgSpoken = '';
+    unawaited(_bgVoiceEvents?.cancel());
+    _bgVoiceEvents = null;
+    voice?.stop();
+  }
+
+  Future<void> _sendBackgroundUtterance() async {
+    final text = _bgUtterance.trim();
+    _bgUtterance = '';
+    if (text.isEmpty || !_bgTalkActive || _bgSpeaking) return;
+    final conversation = _bgConversation;
+    if (conversation == null) return;
+    debugPrint('bg talk: send "$text"');
+    final subs = ref.read(xiaohuangyuProvider).subtitles;
+    if (subs) unawaited(WakeSubtitles.update('你说：$text'));
+    final sent = await conversation.send(text);
+    if (!sent) debugPrint('bg talk: send failed');
+  }
+
+  void _onBackgroundReply(CallReply reply) {
+    final text = reply.text.trim();
+    if (text.isEmpty) return;
+    if (ref.read(xiaohuangyuProvider).subtitles) unawaited(WakeSubtitles.update(text));
+    unawaited(_speakBackgroundReply(text, done: reply.done));
+  }
+
+  Future<void> _speakBackgroundReply(String text, {required bool done}) async {
+    var voice = _bgVoice;
+    if (voice == null) {
+      try {
+        final container = ProviderScope.containerOf(context, listen: false);
+        final settings = await container.read(speechVoiceSettingsProvider.notifier).ready();
+        voice = speechOutFor(
+          settings,
+          deepseek: container.read(deepSeekSpeechProvider),
+          audio: container.read(speechAudioProvider),
+          speaker: container.read(speechSpeakerProvider),
+          call: false,
+        );
+      } catch (error) {
+        debugPrint('bg talk: voice failed $error');
+        return;
+      }
+      _bgVoice = voice;
+      _bgSpeaking = true;
+      _bgSpoken = '';
+      _bgVoiceEvents = voice.events.listen((event) {
+        if (event is SpeechOutDone) {
+          _bgSpeaking = false;
+          _bgSpoken = '';
+        } else if (event is SpeechOutFailed) {
+          debugPrint('bg talk: speech failed ${event.error}');
+          _bgSpeaking = false;
+          _bgSpoken = '';
+        }
+      });
+    }
+    if (text.length > _bgSpoken.length && text.startsWith(_bgSpoken)) {
+      voice.add(text.substring(_bgSpoken.length));
+      _bgSpoken = text;
+    } else if (!text.startsWith(_bgSpoken)) {
+      // 回复被重写过（草稿→成品）：只说新的一句。
+      voice.add('\n$text');
+      _bgSpoken = text;
+    }
+    if (done) voice.finish();
   }
 
   /// 免提中途哑掉：收掉旧的，再开一轮。
@@ -371,6 +492,10 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   Future<void> _stopBackgroundTalk() async {
     if (!_bgTalkActive) return;
     _bgTalkActive = false;
+    _bgUtteranceEnd?.cancel();
+    _bgUtteranceEnd = null;
+    _bgUtterance = '';
+    unawaited(_closeBackgroundConversation());
     _bgTalkIdle?.cancel();
     _bgTalkIdle = null;
     unawaited(_bgTalkEvents?.cancel());

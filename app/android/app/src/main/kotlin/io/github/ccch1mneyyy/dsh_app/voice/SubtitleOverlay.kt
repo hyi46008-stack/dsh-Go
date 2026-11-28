@@ -25,6 +25,7 @@ import android.widget.TextView
 object SubtitleOverlay {
     private var root: FrameLayout? = null
     private var label: TextView? = null
+    private var window: WindowManager? = null
     private val main = Handler(Looper.getMainLooper())
 
     private fun dp(context: Context, value: Int): Int =
@@ -78,6 +79,7 @@ object SubtitleOverlay {
                 y = dp(ctx, 150)
             }
             wm.addView(frame, lp)
+            window = wm
             root = frame
             label = text
             Log.i("DshSubtitle", "overlay added")
@@ -110,8 +112,20 @@ object SubtitleOverlay {
     fun hide() = main.post {
         val frame = root ?: return@post
         frame.animate().cancel()
+        val wm = window
         frame.animate().alpha(0f).translationY(dp(frame.context, 26).toFloat()).setDuration(200)
-            .withEndAction { frame.alpha = 0f }
+            .withEndAction {
+                // 淡出后把窗直接拆掉：留着一条透明窗会挡住宿主界面的点触。
+                runCatching { wm?.removeView(frame) }
+                if (root === frame) {
+                    root = null
+                    label = null
+                    window = null
+                }
+            }
             .start()
     }
+
+    /** 现在有没有一条正在屏上的字幕。 */
+    fun isShowing(): Boolean = root != null
 }
