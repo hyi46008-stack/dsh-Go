@@ -488,7 +488,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   /// 几句里有一半以上的两字片段重合，就当是她的回声。
   bool _echoOf(String heard, String spoken) {
     if (spoken.isEmpty) return false;
-    String flat(String s) => s.replaceAll(RegExp(r'[\s，。！？、,.!?：:；;“”\"\'…—…·]'), '');
+    String flat(String s) => s.replaceAll(RegExp(r'[\s\p{P}\p{S}]', unicode: true), '');
     final a = flat(heard), b = flat(spoken);
     if (a.length < 4 || b.length < 4) return false;
     final sa = <String>{for (var i = 0; i + 2 <= a.length; i++) a.substring(i, i + 2)};
