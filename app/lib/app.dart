@@ -383,6 +383,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
     });
     _bgConversation = conversation;
     _bgReplies = conversation.replies.listen(_onBackgroundReply);
+    unawaited(_ensureBackgroundVoice());
   }
 
   Future<void> _closeBackgroundConversation() async {
@@ -431,40 +432,48 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
     unawaited(_speakBackgroundReply(text, done: reply.done));
   }
 
-  Future<void> _speakBackgroundReply(String text, {required bool done}) async {
-    var voice = _bgVoice;
-    if (voice == null) {
-      try {
-        final container = ProviderScope.containerOf(context, listen: false);
-        final settings = await container.read(speechVoiceSettingsProvider.notifier).ready();
-        voice = speechOutFor(
-          settings,
-          deepseek: container.read(deepSeekSpeechProvider),
-          audio: container.read(speechAudioProvider),
-          speaker: container.read(speechSpeakerProvider),
-          // 用通话音频通路：回声消除会把她的声音压掉，麦克风就听不见自己。
-          call: true,
-        );
-      } catch (error) {
-        debugPrint('bg talk: voice failed $error');
-        return;
+  /// 建好（并复用）免提用的语音输出，顺手先把语音引擎点着，第一句话少等一会儿。
+  Future<SpeechOut?> _ensureBackgroundVoice() async {
+    final existing = _bgVoice;
+    if (existing != null) return existing;
+    try {
+      final container = ProviderScope.containerOf(context, listen: false);
+      final settings = await container.read(speechVoiceSettingsProvider.notifier).ready();
+      final voice = speechOutFor(
+        settings,
+        deepseek: container.read(deepSeekSpeechProvider),
+        audio: container.read(speechAudioProvider),
+        speaker: container.read(speechSpeakerProvider),
+        // 用通话音频通路：回声消除会把她的声音压掉，麦克风就听不见自己。
+        call: true,
+      );
+      final again = _bgVoice;
+      if (again != null) {
+        voice.stop();
+        return again;
       }
       _bgVoice = voice;
-      _bgSpeaking = true;
       _bgSpoken = '';
       _bgVoiceEvents = voice.events.listen((event) {
-        if (event is SpeechOutDone) {
-          _bgSpeaking = false;
-          _bgSpoken = '';
-          _bgMuteUntil = DateTime.now().add(const Duration(milliseconds: 800));
-        } else if (event is SpeechOutFailed) {
-          debugPrint('bg talk: speech failed ${event.error}');
+        if (event is SpeechOutDone || event is SpeechOutFailed) {
+          if (event is SpeechOutFailed) debugPrint('bg talk: speech failed ${event.error}');
           _bgSpeaking = false;
           _bgSpoken = '';
           _bgMuteUntil = DateTime.now().add(const Duration(milliseconds: 800));
         }
       });
+      return voice;
+    } catch (error) {
+      debugPrint('bg talk: voice failed $error');
+      return null;
     }
+  }
+
+  Future<void> _speakBackgroundReply(String text, {required bool done}) async {
+    final voice = await _ensureBackgroundVoice();
+    if (voice == null) return;
+    // 每回一句都先把她标成「正在说」，否则第二句起麦克风会把她自己的声音吃进去。
+    _bgSpeaking = true;
     if (text.length > _bgSpoken.length && text.startsWith(_bgSpoken)) {
       voice.add(text.substring(_bgSpoken.length));
       _bgSpoken = text;
